@@ -47,13 +47,21 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
 CORE_API_KEY = os.getenv("CORE_API_KEY", "")
 
 # ------------------------ Agent/model resources & paths ---------------------
+# One checkpoint for all segmentation tasks; the per-task checkpoints are used if it is missing
+SEGMENTOR_CKPT = os.getenv("SEGMENTOR_CKPT", "pretrained/SegMentor/unified.pth")
+
+
+def _seg_ckpt(per_task: str) -> str:
+    return SEGMENTOR_CKPT if os.path.isfile(SEGMENTOR_CKPT) else per_task
+
+
 TASK2MODEL = {
-    'general_model': 'pretrained/SegMentor/unet_ref.pth',
-    'atomic_column_identification': 'pretrained/SegMentor/task1.pth',
-    'atom_defects_detection': 'pretrained/SegMentor/task2.pth',
-    'single_atom_catalyst_recognition': 'pretrained/SegMentor/task3.pth',
-    'nanoparticle_recognition': 'pretrained/SegMentor/task4.pth',
-    'irradiated_alloy_defect_analysis': 'pretrained/SegMentor/task5.pth',
+    'general_model': _seg_ckpt('pretrained/SegMentor/unet_ref.pth'),
+    'atomic_column_identification': _seg_ckpt('pretrained/SegMentor/task1.pth'),
+    'atom_defects_detection': _seg_ckpt('pretrained/SegMentor/task2.pth'),
+    'single_atom_catalyst_recognition': _seg_ckpt('pretrained/SegMentor/task3.pth'),
+    'nanoparticle_recognition': _seg_ckpt('pretrained/SegMentor/task4.pth'),
+    'irradiated_alloy_defect_analysis': _seg_ckpt('pretrained/SegMentor/task5.pth'),
     'crystal_forge_seg_model': 'pretrained/CrystalForge/seg.pt',
     'mat_prophet_model': 'pretrained/MatProphet/MOE.pt',
 }

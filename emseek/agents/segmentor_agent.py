@@ -12,7 +12,7 @@ from torchvision import transforms
 from emseek.utils.llm_caller import LLMCaller
 from emseek.utils.mllm_caller import MLLMCaller
 from emseek.agents import Agent
-from emseek.models import UnetPlusPlus
+from emseek.models import UnetPlusPlus, UniRef
 from emseek.utils import (
     overlay_mask_on_image,
     convert_yolo_to_bbox,
@@ -256,6 +256,14 @@ class SegMentorAgent(Agent):
                 return {k[len('module.'):]: v for k, v in sd.items()}
 
             state_dict = _strip_module(state_dict)
+            # Build the network the checkpoint belongs to
+            unified = UniRef.matches(state_dict)
+            if unified != isinstance(self.model, UniRef):
+                if unified:
+                    self.model = UniRef().to(self.device)
+                else:
+                    self.model = UnetPlusPlus(encoder_name="resnet18", prompt=True, classes=2,
+                                              pretrained=False).to(self.device)
             missing, unexpected = self.model.load_state_dict(state_dict, strict=False)
             print(f"Loaded model from: {checkpoint_path}; missing={len(missing)}, unexpected={len(unexpected)}")
             self._loaded_checkpoint_path = os.path.abspath(checkpoint_path)
@@ -324,8 +332,19 @@ class SegMentorAgent(Agent):
         top = max(0, (h - ch) // 2)
         return image.crop((left, top, min(w, left + cw), min(h, top + ch)))
 
-    def predict(self, image: Image.Image, patch: Optional[Image.Image]) -> np.ndarray:
-        """Run inference on the image with an optional reference patch and return a mask."""
+    def predict(self, image: Image.Image, patch: Optional[Image.Image],
+                box: Optional[Tuple[float, float, float, float]] = None) -> np.ndarray:
+        """Run inference on the image with an optional reference and return a mask.
+
+        box: reference region (x0, y0, x1, y1) as fractions of the image size.
+        """
+        if isinstance(self.model, UniRef):
+            image_tensor = self.preprocess_image(image.convert("L"), input_size=(1024, 1024)).to(self.device)
+            boxes = None if box is None else torch.tensor([[box]], dtype=torch.float32, device=self.device)
+            with torch.no_grad():
+                output = self.model(image_tensor, boxes)
+            return output.argmax(dim=1).squeeze(0).cpu().numpy().astype(np.uint8) * 255
+
         image_tensor = self.preprocess_image(image, input_size=(1024, 1024)).to(self.device)
         if patch is None:
             # patch = self._make_default_patch(image)
@@ -419,12 +438,16 @@ class SegMentorAgent(Agent):
 
         # 4) derive patch from bbox if provided
         patch = None
+        box = None
         patch_path = None
         bbox_img_path = None
         if isinstance(bbox, dict):
             try:
                 bbox_coords = convert_yolo_to_bbox(bbox, original_image.size)
                 patch = crop_patch(original_image, bbox_coords)
+                (x0, y0), (x1, y1) = bbox_coords
+                w, h = original_image.size
+                box = (max(0.0, x0 / w), max(0.0, y0 / h), min(1.0, x1 / w), min(1.0, y1 / h))
                 patch_path = save_image_file(patch, self.platform.working_folder, "patch")
                 self.em_images["Target Image"] = patch_path
                 try:
@@ -443,6 +466,7 @@ class SegMentorAgent(Agent):
             except Exception:
                 # ignore bbox failure; continue without patch
                 patch = None
+                box = None
 
         # 5) persist original
         original_path = save_image_file(original_image, self.platform.working_folder, "original")
@@ -454,7 +478,7 @@ class SegMentorAgent(Agent):
 
         # 6) segmentation
         try:
-            mask = self.predict(original_image, patch)
+            mask = self.predict(original_image, patch, box)
         except Exception:
             return self._error_dict("Segmentation failed (model inference error).", errors=["internal"])
 

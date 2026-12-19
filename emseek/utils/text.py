@@ -1,6 +1,5 @@
 import os
 import glob
-import PyPDF2
 import numpy as np
 from tqdm import tqdm
 
@@ -8,6 +7,7 @@ def extract_text_from_pdf(pdf_path):
     """Extracts text from a PDF file using PyPDF2."""
     text = ""
     try:
+        import PyPDF2
         with open(pdf_path, "rb") as file:
             reader = PyPDF2.PdfReader(file)
             for page in reader.pages:

@@ -63,12 +63,15 @@ def overlay_mask_on_image(image, mask, alpha=0.5, extra_radius=5):
 def convert_yolo_to_bbox(bbox_data, image_size):
     """
     Convert YOLO format bounding box data to image pixel coordinates.
-    bbox_data should include x_center, y_center, width, and height (all relative proportions).
+    bbox_data should include x_center, y_center, width, and height, or x, y, w, and h (all relative proportions).
     """
-    x_center = float(bbox_data['x_center'])
-    y_center = float(bbox_data['y_center'])
-    width = float(bbox_data['width'])
-    height = float(bbox_data['height'])
+    def _value(key, short):
+        return float(bbox_data[key] if key in bbox_data else bbox_data[short])
+
+    x_center = _value('x_center', 'x')
+    y_center = _value('y_center', 'y')
+    width = _value('width', 'w')
+    height = _value('height', 'h')
     img_width, img_height = image_size
 
     x_center_px = x_center * img_width
