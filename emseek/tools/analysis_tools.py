@@ -4,6 +4,8 @@ from typing import Dict, Any, Tuple
 import numpy as np
 from PIL import Image
 
+from emseek.utils.vision import open_em_image
+
 
 def _ensure_dir(p: str):
     if p and not os.path.isdir(p):
@@ -36,7 +38,7 @@ def hyperspy_pca_denoise(image_path: str, out_dir: str) -> Dict[str, Any]:
         return {'ok': True, 'output_image': out_path}
     except Exception:
         # Fallback: simple low-rank SVD on grayscale
-        im = Image.open(image_path).convert('L')
+        im = open_em_image(image_path).convert('L')
         arr = np.asarray(im, dtype=np.float32)
         U, S, Vt = np.linalg.svd(arr, full_matrices=False)
         k = max(1, min(8, int(0.01 * (arr.shape[0] * arr.shape[1]) ** 0.5)))
@@ -53,7 +55,7 @@ def hyperspy_pca_denoise(image_path: str, out_dir: str) -> Dict[str, Any]:
 def py4dstem_fft_calibration(image_path: str) -> Dict[str, Any]:
     if not image_path or not os.path.isfile(image_path):
         raise FileNotFoundError('image_path is required for py4DSTEM task')
-    im = Image.open(image_path).convert('L')
+    im = open_em_image(image_path).convert('L')
     arr = np.asarray(im, dtype=np.float32)
     F = np.fft.fftshift(np.fft.fft2(arr))
     mag = np.log1p(np.abs(F))
@@ -71,12 +73,12 @@ def atomap_peak_detect(image_path: str) -> Dict[str, Any]:
     try:
         from skimage.feature import peak_local_max  # type: ignore
         from skimage.filters import gaussian  # type: ignore
-        im = Image.open(image_path).convert('L')
+        im = open_em_image(image_path).convert('L')
         arr = np.asarray(im, dtype=np.float32)
         arr = gaussian(arr, sigma=1.0)
         coords = peak_local_max(arr, min_distance=3, threshold_rel=0.1)
     except Exception:
-        im = Image.open(image_path).convert('L')
+        im = open_em_image(image_path).convert('L')
         arr = np.asarray(im, dtype=np.float32)
         flat_idx = np.argpartition(arr.ravel(), -64)[-64:]
         coords = np.stack(np.unravel_index(flat_idx, arr.shape), axis=1)
@@ -91,12 +93,12 @@ def skimage_edges(image_path: str, out_dir: str) -> Dict[str, Any]:
     out_path = os.path.join(out_dir, 'skimage_edges.png')
     try:
         from skimage.filters import sobel  # type: ignore
-        im = Image.open(image_path).convert('L')
+        im = open_em_image(image_path).convert('L')
         arr = np.asarray(im, dtype=np.float32) / 255.0
         edges = sobel(arr)
         out = (np.clip(edges, 0, 1) * 255).astype(np.uint8)
     except Exception:
-        im = Image.open(image_path).convert('L')
+        im = open_em_image(image_path).convert('L')
         arr = np.asarray(im, dtype=np.float32)
         gy, gx = np.gradient(arr)
         out = np.clip(np.hypot(gx, gy), 0, 255).astype(np.uint8)
@@ -119,14 +121,14 @@ def pymatgen_cif_summary(cif_path: str) -> Dict[str, Any]:
 
 # ---------------- Materials Project query ----------------
 def materials_project_query(query: str, api_key: str = None) -> Dict[str, Any]:
-    if api_key:
+    if not api_key:
+        return {'ok': False, 'error': 'MP_API_KEY is not set; Materials Project was not queried.'}
+    else:
         try:
             from mp_api.client import MPRester  # type: ignore
             with MPRester(api_key) as mpr:
                 docs = mpr.summary.search(formula=query, fields=['material_id','formula_pretty'])
                 top = [{'material_id': d.material_id, 'formula': d.formula_pretty} for d in docs[:3]]
                 return {'ok': True, 'results': top}
-        except Exception:
-            pass
-    # offline mock
-    return {'ok': True, 'results': [{'material_id': 'mp-0', 'formula': query, 'note': 'offline mock'}]}
+        except Exception as e:
+            return {'ok': False, 'error': f'Materials Project query failed: {e}'}

@@ -1278,15 +1278,14 @@
       // Session strategy:
       // - If explicitly forced (e.g., user clicked a sample), start a brand-new session.
       // - Else if we already have a session, keep it.
-      // - Else if UI is fresh (no messages), start a new one.
+      // - Else start a new one.
       if (forceNewSessionNextSend) {
         p.session_id = 'new_' + uid();
         forceNewSessionNextSend = false; // consume the flag
       } else if (currentSessionId) {
         p.session_id = currentSessionId;
       } else {
-        const isFreshConversation = (!chatArea || !chatArea.children || chatArea.children.length === 0);
-        if (isFreshConversation) p.session_id = 'new_' + uid();
+        p.session_id = 'new_' + uid();
       }
       return p;
     }

@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import difflib
@@ -141,7 +142,8 @@ class AnalyzerHubAgent(Agent):
         task_low = task.lower()
         needs_image = (t_low in {"hyperspy", "hyperspy_pca", "py4dstem", "atomap", "scikit-image", "skimage"}) or \
                       (not t_low and any(k in task_low for k in ["denoise", "edge", "peaks", "4dstem", "image"]))
-        needs_cif = (t_low in {"pymatgen", "materials_project"}) or ("cif" in task_low or "structure" in task_low)
+        needs_cif = (t_low in {"pymatgen", "pymatgen_summary"}) or \
+                    (not t_low and re.search(r"\bcif\b", task_low) is not None)
 
         if needs_image:
             ip = params.get("image_path")
@@ -284,6 +286,8 @@ class AnalyzerHubAgent(Agent):
         """
         p = dict(params or {})
         images = uni.get("images") if isinstance(uni, dict) else None
+        if not images and p.get("image_path"):
+            images = [p["image_path"]]
 
         def ensure_file(path: Optional[str], field: str) -> None:
             if not (isinstance(path, str) and os.path.isfile(path)):
@@ -317,7 +321,7 @@ class AnalyzerHubAgent(Agent):
                 txt = uni.get("text") if isinstance(uni, dict) else None
                 if isinstance(txt, str) and txt.strip():
                     p["query"] = txt.strip()
-            # api_key optional; the tool handles missing key (offline mock)
+            p["api_key"] = p.get("api_key") or getattr(self.platform.config, "MP_API_KEY", None)
             return p
 
         # -------- Class-based tools expecting explicit output paths -------- #
@@ -389,9 +393,7 @@ class AnalyzerHubAgent(Agent):
             # Determine mode based on available inputs
             mode = (p.get("mode") or "").strip().lower()
             if not mode:
-                if p.get("mask_image_path") or (isinstance(images, (list, str)) and images):
-                    mode = "mask"
-                elif p.get("points_csv_path"):
+                if p.get("points_csv_path") and not p.get("mask_image_path"):
                     mode = "points"
                 else:
                     mode = "mask"
@@ -412,9 +414,7 @@ class AnalyzerHubAgent(Agent):
             # Supports 'mask' or 'points' modes
             mode = (p.get("mode") or "").strip().lower()
             if not mode:
-                if p.get("mask_image_path") or (isinstance(images, (list, str)) and images):
-                    mode = "mask"
-                elif p.get("points_csv_paths") or p.get("points_csv_path"):
+                if (p.get("points_csv_paths") or p.get("points_csv_path")) and not p.get("mask_image_path"):
                     mode = "points"
                 else:
                     mode = "mask"
@@ -476,6 +476,8 @@ class AnalyzerHubAgent(Agent):
         )
         try:
             resp = self.llm_call(messages=[{"role": "system", "content": prompt}])
+            if (resp or '').startswith('[ERROR]'):
+                return ''
             return (resp or '').strip().split()[0]
         except Exception:
             return ''
@@ -627,7 +629,7 @@ class AnalyzerHubAgent(Agent):
             return self._error_dict(f"Tool '{tool}' failed: {e}", errors=["tool or params"], meta=meta)
 
         # 7) check tool-level status and harvest image outputs
-        if isinstance(result, dict) and result.get("status") == "error":
+        if isinstance(result, dict) and (result.get("status") == "error" or result.get("ok") is False):
             meta = {
                 "tool": tool,
                 "canonical_tool": canon,
@@ -635,7 +637,7 @@ class AnalyzerHubAgent(Agent):
                 "input": prepped,
                 "output": result,
             }
-            return self._error_dict(result.get("message") or f"Tool '{tool}' reported error.", meta=meta)
+            return self._error_dict(result.get("message") or result.get("error") or f"Tool '{tool}' reported error.", meta=meta)
 
         image_keys = [
             "output_image",
@@ -659,31 +661,27 @@ class AnalyzerHubAgent(Agent):
             norm_paths: List[str] = []
             for pth in images_out_list:
                 p_abs = os.path.abspath(pth)
-                norm_paths.append(p_abs)
-                # ensure file existence
+                # A tool may have nothing to draw, e.g. for an empty mask
                 if not os.path.isfile(p_abs):
-                    with self._suppress_errors():
-                        from PIL import Image
-                        src = prepped.get("image_path") or prepped.get("input_image_path") or prepped.get("mask_image_path")
-                        if src and os.path.isfile(src):
-                            Image.open(src).save(p_abs)
-                        else:
-                            Image.new("L", (16, 16), color=0).save(p_abs)
+                    continue
+                norm_paths.append(p_abs)
                 with self._suppress_errors():
                     self.remember_file(p_abs, label="analysis_output", kind="analysis_output")
-            outfile = norm_paths[0]
-            summary_text = self._summarize_image(outfile, task)
+            if norm_paths:
+                outfile = norm_paths[0]
+                summary_text = self._summarize_image(outfile, task)
             # Update result with absolute paths
             if isinstance(result, dict):
                 for k in image_keys:
                     if k in result and isinstance(result[k], str):
                         result[k] = os.path.abspath(result[k])
-            images_out = norm_paths
+            images_out = norm_paths or None
 
         # 8) build success one-liner + final text
         meta_ok = isinstance(result, dict) and bool(result)
         short_msg = self.controller_summarize_success(tool=tool, task=task, has_image=bool(images_out), outfile=outfile, meta_ok=meta_ok)
-        text = (summary_text or f"Tool {tool} executed.").strip()
+        tool_msg = result.get("message") if isinstance(result, dict) else None
+        text = (summary_text or tool_msg or f"Tool {tool} executed.").strip()
 
         # 9) assemble unified output
         out = {

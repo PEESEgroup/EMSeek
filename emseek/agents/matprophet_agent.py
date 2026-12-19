@@ -19,23 +19,19 @@ def _safe_load_structure(cif_path: str):
     return Structure.from_file(cif_path)
 
 
-def _fallback_features(struct) -> Tuple[int, float, float]:
-    """Lightweight structural descriptors for fallback predictions.
-    Returns (natoms, mean_atomic_number, std_atomic_number).
-    """
-    zs = np.array(
-        [sp.Z for sp in struct.composition.elements for _ in range(int(struct.composition[sp]))],
-        dtype=float
-    )
-    if zs.size == 0:
-        return 0, 0.0, 0.0
-    return zs.size, float(np.mean(zs)), float(np.std(zs))
+def _to_np(x):
+    """Tensor (any device) or array-like -> numpy array; None stays None."""
+    if x is None:
+        return None
+    if hasattr(x, "detach"):
+        x = x.detach().cpu()
+    return np.asarray(x, dtype=float)
 
 
-def _fallback_energy(struct) -> float:
-    n, mu, sigma = _fallback_features(struct)
-    # Simple deterministic heuristic; ensures finite output
-    return float(0.1 * n + 0.05 * mu - 0.02 * sigma)
+def _unavailable(struct, provider: str, error: Exception) -> Dict:
+    """Result of a model that could not run. Its energy is NaN, so it is left out of the ensemble."""
+    print(f"[MatProphet] {provider} is unavailable: {error}")
+    return _pack_props(struct, float("nan"), extras={"provider": provider, "note": "unavailable"})
 
 
 def _forces_summary(forces: Optional[np.ndarray]) -> Dict[str, Optional[float]]:
@@ -127,13 +123,12 @@ def predict_matter_sim(struct) -> Dict:
             stress = pred.get("stress", None)
 
         if energy is None:
-            energy = _fallback_energy(struct)
+            raise RuntimeError("MatterSim returns no energy")
 
-        energy = float(np.asarray(energy, dtype=float).ravel()[0])
-        return _pack_props(struct, energy, forces=forces, stress=stress, extras={"provider": "MatterSim"})
-    except Exception:
-        e = _fallback_energy(struct)
-        return _pack_props(struct, e, forces=None, stress=None, extras={"provider": "MatterSim", "note": "fallback"})
+        energy = float(_to_np(energy).ravel()[0])
+        return _pack_props(struct, energy, forces=_to_np(forces), stress=_to_np(stress), extras={"provider": "MatterSim"})
+    except Exception as e:
+        return _unavailable(struct, "MatterSim", e)
 
 
 def predict_uma(struct: Structure, model_name: str = "uma-m-1p1") -> Dict:
@@ -148,7 +143,6 @@ def predict_uma(struct: Structure, model_name: str = "uma-m-1p1") -> Dict:
         )
         from pymatgen.io.ase import AseAtomsAdaptor  # type: ignore
         import torch as _t
-        import numpy as _np
 
         @contextmanager
         def _allow_full_torch_load():
@@ -182,11 +176,10 @@ def predict_uma(struct: Structure, model_name: str = "uma-m-1p1") -> Dict:
         if energy is None:
             raise RuntimeError("UMA returns no energy")
 
-        energy = float(_np.asarray(energy, dtype=float).ravel()[0])
-        return _pack_props(struct, energy, forces=forces, stress=stress, extras={"provider": "UMA", "model_name": model_name})
-    except Exception:
-        e = _fallback_energy(struct)
-        return _pack_props(struct, e, forces=None, stress=None, extras={"provider": "UMA", "model_name": model_name, "note": "fallback"})
+        energy = float(_to_np(energy).ravel()[0])
+        return _pack_props(struct, energy, forces=_to_np(forces), stress=_to_np(stress), extras={"provider": "UMA", "model_name": model_name})
+    except Exception as e:
+        return _unavailable(struct, "UMA", e)
 
 
 def predict_orb_v3(struct) -> Dict:
@@ -218,30 +211,20 @@ def predict_orb_v3(struct) -> Dict:
 
         if energy is None:
             raise RuntimeError("ORB-v3 returns no energy")
-        energy = float(np.asarray(energy, dtype=float).ravel()[0])
-
-        def _to_np(x):
-            try:
-                import torch as _t2
-                if isinstance(x, _t2.Tensor):
-                    return x.detach().cpu().numpy()
-            except Exception:
-                pass
-            return x
+        energy = float(_to_np(energy).ravel()[0])
 
         return _pack_props(struct, energy, forces=_to_np(forces), stress=_to_np(stress), extras={"provider": "ORBv3"})
-    except Exception:
-        e = _fallback_energy(struct)
-        return _pack_props(struct, e, forces=None, stress=None, extras={"provider": "ORBv3", "note": "fallback"})
+    except Exception as e:
+        return _unavailable(struct, "ORBv3", e)
 
 
-def predict_mace(struct) -> Dict:
+def predict_mace(struct, model_name: str = "medium") -> Dict:
     try:
         from mace.calculators import mace_mp  # type: ignore
         from pymatgen.io.ase import AseAtomsAdaptor  # type: ignore
 
         # MACE ASE calculator
-        calc = mace_mp(model="medium", dispersion=False, default_dtype="float32", device="cpu")
+        calc = mace_mp(model=model_name, dispersion=False, default_dtype="float32", device="cpu")
         atoms = AseAtomsAdaptor.get_atoms(struct)
         atoms.calc = calc
 
@@ -261,10 +244,9 @@ def predict_mace(struct) -> Dict:
         except Exception:
             stress = None
 
-        return _pack_props(struct, float(energy), forces=forces, stress=stress, extras={"provider": "MACE", "model": "medium"})
-    except Exception:
-        e = _fallback_energy(struct)
-        return _pack_props(struct, e, forces=None, stress=None, extras={"provider": "MACE", "note": "fallback"})
+        return _pack_props(struct, float(energy), forces=forces, stress=stress, extras={"provider": "MACE", "model": model_name})
+    except Exception as e:
+        return _unavailable(struct, "MACE", e)
 
 
 def _load_moe_and_stats(ckpt_path: str):
@@ -630,7 +612,7 @@ class MatProphetAgent(Agent):
         uma_model = getattr(self.platform.config, 'UMA_MODEL_NAME', 'uma-m-1p1')
         uma = predict_uma(struct, model_name=uma_model)
         orb = predict_orb_v3(struct)
-        mace = predict_mace(struct)
+        mace = predict_mace(struct, model_name=getattr(self.platform.config, 'MACE_MODEL_NAME', 'medium'))
 
         # Per-atom energies vector
         base_pa_vec = np.array([
@@ -643,9 +625,17 @@ class MatProphetAgent(Agent):
             'ORBv3': float(orb["energy_per_atom"]),
             'MACE': float(mace["energy_per_atom"]),
         }
+        available = np.isfinite(base_pa_vec)
+        if not available.any():
+            return self._error_dict("No property backend could run. Install at least one of MatterSim, "
+                                    "UMA (fairchem), ORB-v3 (orb-models) or MACE (mace-torch).", errors=["backend"])
+        unavailable = [k for k, v in base_pa.items() if not np.isfinite(v)]
+        base_pa = {k: v for k, v in base_pa.items() if np.isfinite(v)}
+        mean_weights = (available / available.sum()).tolist()
 
         # 5) MoE ensemble
-        if self.moe is not None:
+        # The gate was trained with all four models; with fewer, use the mean of the available ones
+        if self.moe is not None and available.all():
             try:
                 import torch as _t
             except Exception:
@@ -654,13 +644,6 @@ class MatProphetAgent(Agent):
 
             if self.moe is not None and _t is not None:
                 base_pa_clean = base_pa_vec.copy()
-                if not np.isfinite(base_pa_clean).all():
-                    finite_mask = np.isfinite(base_pa_clean)
-                    if finite_mask.any():
-                        fillv = float(np.nanmean(base_pa_clean[finite_mask]))
-                        base_pa_clean = np.where(finite_mask, base_pa_clean, fillv)
-                    else:
-                        base_pa_clean = np.zeros_like(base_pa_clean, dtype=float)
 
                 if getattr(self, "moe_norm", None) is not None:
                     bp_mean = np.asarray(self.moe_norm["bp_mean"], dtype=float).reshape(1, -1)
@@ -677,17 +660,17 @@ class MatProphetAgent(Agent):
                 weights = w.squeeze(0).cpu().numpy().tolist()
             else:
                 pa_ens = float(np.nanmean(base_pa_vec))
-                weights = [0.25, 0.25, 0.25, 0.25]
+                weights = mean_weights
         else:
             pa_ens = float(np.nanmean(base_pa_vec))
-            weights = [0.25, 0.25, 0.25, 0.25]
+            weights = mean_weights
 
         # 6) Uncertainty / non-energy summaries / structure info
         base_total_vec = np.array([
             ms["energy_total"], uma["energy_total"], orb["energy_total"], mace["energy_total"]
         ], dtype=float)
         std = float(np.nanstd(base_total_vec))
-        rng = float(np.nanmax(base_total_vec) - np.nanmin(base_total_vec)) if np.isfinite(base_total_vec).all() else float('nan')
+        rng = float(np.nanmax(base_total_vec) - np.nanmin(base_total_vec))
 
         s_info = _structure_info(struct)
         model_details = {
@@ -716,8 +699,9 @@ class MatProphetAgent(Agent):
             'uncertainty': {
                 'std': std,
                 'range': rng,
-                'num_models': 4,
+                'num_models': int(available.sum()),
             },
+            'unavailable_models': unavailable,
             'natoms': natoms,
             'cif_path': cif_path,
             'structure': s_info,
@@ -726,6 +710,8 @@ class MatProphetAgent(Agent):
 
         # 8) Build human-readable summary + short message
         summary_text = self._summarize(result)
+        if unavailable:
+            summary_text += "\nModels not available (not used): " + ", ".join(unavailable) + "."
 
         # Identify lowest/highest per-atom model names for the short message
         low_model = None

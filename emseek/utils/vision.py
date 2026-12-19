@@ -1,6 +1,7 @@
 import os
 import cv2
 import random
+import time
 import numpy as np
 from PIL import Image
 
@@ -14,6 +15,26 @@ def random_bright_color():
     hsv_color = np.uint8([[[hue, sat, val]]])
     bgr_color = cv2.cvtColor(hsv_color, cv2.COLOR_HSV2BGR)[0][0].tolist()
     return bgr_color
+
+def open_em_image(source):
+    """
+    Open an EM image as 8-bit RGB. High bit depth images (16-bit, 32-bit, float) are scaled to 8 bits
+    by their full range, since a plain conversion would clip them. If a few outlier pixels take up
+    most of that range, the 0.1-99.9 percentile range is used.
+    """
+    image = Image.open(source)
+    if image.mode in ('I', 'F') or image.mode.startswith('I;16'):
+        data = np.array(image, dtype=np.float32)
+        valid = data[np.isfinite(data)]
+        low, high = (float(valid.min()), float(valid.max())) if valid.size else (0.0, 0.0)
+        if valid.size:
+            p_low, p_high = np.percentile(valid, (0.1, 99.9))
+            if 0 < p_high - p_low < 0.3 * (high - low):
+                low, high = float(p_low), float(p_high)
+        data = np.nan_to_num(data, nan=low, posinf=high, neginf=low)
+        data = (data - low) / max(float(high - low), 1e-12)
+        image = Image.fromarray((data.clip(0, 1) * 255).round().astype(np.uint8))
+    return image.convert('RGB')
 
 def overlay_mask_on_image(image, mask, alpha=0.5, extra_radius=5):
     """
@@ -46,14 +67,12 @@ def overlay_mask_on_image(image, mask, alpha=0.5, extra_radius=5):
     fill_color = random_bright_color()
     contour_color = random_bright_color()
     
+    color_mask = np.zeros_like(image)
+    color_mask[:] = fill_color
+    output = np.where(mask[:, :, np.newaxis] > 0,
+                      cv2.addWeighted(output, 1 - alpha, color_mask, alpha, 0),
+                      output)
     for cnt in contours:
-        mask_contour = np.zeros(mask.shape, dtype=np.uint8)
-        cv2.drawContours(mask_contour, [cnt], -1, 255, thickness=cv2.FILLED)
-        color_mask = np.zeros_like(image)
-        color_mask[:] = fill_color
-        output = np.where(mask_contour[:, :, np.newaxis] == 255,
-                          cv2.addWeighted(output, 1 - alpha, color_mask, alpha, 0),
-                          output)
         (x, y), radius = cv2.minEnclosingCircle(cnt)
         center = (int(x), int(y))
         radius = int(radius) + extra_radius
@@ -104,11 +123,11 @@ def convert_to_pil(arr):
 
 def save_image_file(image, folder, prefix):
     """
-    Save the image to the specified folder with the filename format {prefix}.png.
+    Save the image to the specified folder with a unique filename starting with {prefix}.
     """
     if not os.path.exists(folder):
         os.makedirs(folder)
-    filename = f"{prefix}.png"
+    filename = f"{prefix}_{time.time_ns()}.png"
     filepath = os.path.join(folder, filename)
     image = convert_to_pil(image)
     if image.mode == 'F':

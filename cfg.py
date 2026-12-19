@@ -46,6 +46,9 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
 # CORE (research API)
 CORE_API_KEY = os.getenv("CORE_API_KEY", "")
 
+# Materials Project
+MP_API_KEY = os.getenv("MP_API_KEY", "")
+
 # ------------------------ Agent/model resources & paths ---------------------
 # One checkpoint for all segmentation tasks; the per-task checkpoints are used if it is missing
 SEGMENTOR_CKPT = os.getenv("SEGMENTOR_CKPT", "pretrained/SegMentor/unified.pth")

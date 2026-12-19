@@ -1,5 +1,6 @@
 import os
 import base64
+import io
 from typing import Any, Optional
 
 import litellm
@@ -11,6 +12,12 @@ except Exception:  # pragma: no cover
 
 
 def encode_image(image_path: str) -> str:
+    if not str(image_path).lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")):
+        # TIFF and similar formats are not accepted by vision models
+        from emseek.utils.vision import open_em_image
+        buf = io.BytesIO()
+        open_em_image(image_path).save(buf, format="PNG")
+        return base64.b64encode(buf.getvalue()).decode("utf-8")
     with open(image_path, "rb") as f:
         return base64.b64encode(f.read()).decode("utf-8")
 
@@ -86,7 +93,8 @@ class MLLMCaller:
             else:
                 img_data_url = f"data:image/jpeg;base64,{image_b64}"
         elif image_path:
-            mime = _guess_mime_from_name(str(image_path))
+            known = str(image_path).lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"))
+            mime = _guess_mime_from_name(str(image_path)) if known else "image/png"
             img_data_url = f"data:{mime};base64,{encode_image(image_path)}"
         elif image_url:
             # Convert remote URL to base64 for consistent handling

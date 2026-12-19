@@ -399,7 +399,8 @@ class Platform:
                     s = f.strip()
                     if not s:
                         continue
-                    if s.startswith('data:image') or (s and s[0].isalnum() and len(s) > 64):
+                    is_file = len(s) < 4096 and os.path.isfile(_map_api_samples(s))
+                    if s.startswith('data:image') or (not is_file and s[0].isalnum() and len(s) > 64):
                         # looks like data URL or bare base64
                         path = save_base64_image(s, artifacts_dir, 'input')
                         image_paths.append(_as_abs(path))
@@ -428,7 +429,8 @@ class Platform:
                         continue
                     # CIF by content
                     if ftype == 'cif' or name.lower().endswith('.cif') or f.get('text'):
-                        cif_name = name or f"structure_{int(time.time()*1000)}.cif"
+                        # Keep only the file name: the client must not choose the folder
+                        cif_name = os.path.basename(name.replace('\\', '/')) or f"structure_{time.time_ns()}.cif"
                         cif_path = os.path.join(artifacts_dir, cif_name)
                         try:
                             with open(cif_path, 'w', encoding='utf-8') as out:

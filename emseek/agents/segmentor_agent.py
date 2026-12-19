@@ -5,6 +5,7 @@ import base64
 from typing import Dict, Optional, Tuple, Any, List
 
 import torch
+import torch.nn.functional as F
 import numpy as np
 from PIL import Image, ImageDraw
 from torchvision import transforms
@@ -17,6 +18,7 @@ from emseek.utils import (
     overlay_mask_on_image,
     convert_yolo_to_bbox,
     crop_patch,
+    open_em_image,
     save_image_file,
 )
 from emseek.utils.input import is_dataurl_or_b64
@@ -134,13 +136,11 @@ class SegMentorAgent(Agent):
         # 2) If still none, try memory
         if image_str is None:
             # quick scan of remembered files
-            candidates = (
-                self.em_images.get("EM Image with Mask"),
-                self.em_images.get("EM Image"),
-            )
-            for p in candidates:
-                if p and os.path.isfile(p):
-                    image_str = p; msg_parts.append("image inferred from memory"); break
+            p = self.em_images.get("EM Image")
+            # Only reuse the original image of the current session
+            if p and os.path.isfile(p) and \
+                    os.path.dirname(os.path.abspath(p)) == os.path.abspath(self.platform.working_folder):
+                image_str = p; msg_parts.append("image inferred from memory")
 
         # 3) If still none, ask LLM from history
         if image_str is None and getattr(self, 'llm', None):
@@ -221,8 +221,10 @@ class SegMentorAgent(Agent):
 
     # -------------------------- Core inference helpers --------------------------
 
-    def load_model(self, checkpoint_path: Optional[str] = None) -> None:
+    def load_model(self, checkpoint_path: Optional[str] = None) -> bool:
         """Load model weights (robust to common checkpoint formats) and switch to eval mode.
+
+        Returns True if the requested weights are in use.
 
         Supports:
           - raw state_dict
@@ -230,10 +232,10 @@ class SegMentorAgent(Agent):
           - DataParallel 'module.'-prefixed keys (stripped)
         """
         if not checkpoint_path:
-            return
+            return False
         # Skip if already loaded
         if self._loaded_checkpoint_path and os.path.abspath(checkpoint_path) == os.path.abspath(self._loaded_checkpoint_path):
-            return
+            return True
         try:
             checkpoint = torch.load(checkpoint_path, map_location=self.device)
             # Extract possible nested state dicts
@@ -266,9 +268,14 @@ class SegMentorAgent(Agent):
                                               pretrained=False).to(self.device)
             missing, unexpected = self.model.load_state_dict(state_dict, strict=False)
             print(f"Loaded model from: {checkpoint_path}; missing={len(missing)}, unexpected={len(unexpected)}")
+            if len(missing) > len(self.model.state_dict()) // 2:
+                raise ValueError("the checkpoint does not match the network")
             self._loaded_checkpoint_path = os.path.abspath(checkpoint_path)
+            return True
         except Exception as e:
             print(f"[SegMentor] Failed to load checkpoint '{checkpoint_path}': {e}")
+            self._loaded_checkpoint_path = None
+            return False
         finally:
             self.model.eval()
 
@@ -343,7 +350,7 @@ class SegMentorAgent(Agent):
             boxes = None if box is None else torch.tensor([[box]], dtype=torch.float32, device=self.device)
             with torch.no_grad():
                 output = self.model(image_tensor, boxes)
-            return output.argmax(dim=1).squeeze(0).cpu().numpy().astype(np.uint8) * 255
+            return self._to_mask(output, image.size)
 
         image_tensor = self.preprocess_image(image, input_size=(1024, 1024)).to(self.device)
         if patch is None:
@@ -354,8 +361,15 @@ class SegMentorAgent(Agent):
 
         with torch.no_grad():
             output = self.model(image_tensor, patch_tensor)
-            pred_mask = output.argmax(dim=1).squeeze(0).cpu().numpy().astype(np.uint8) * 255
-        return pred_mask
+        return self._to_mask(output, image.size)
+
+    @staticmethod
+    def _to_mask(output: torch.Tensor, size: Tuple[int, int]) -> np.ndarray:
+        """Logits -> binary mask (0/255) at the size (width, height) of the input image."""
+        w, h = size
+        if output.shape[-2:] != (h, w):
+            output = F.interpolate(output, size=(h, w), mode="bilinear", align_corners=False)
+        return output.argmax(dim=1).squeeze(0).cpu().numpy().astype(np.uint8) * 255
 
     # -------------------------- Main entry (new forward) --------------------------
 
@@ -409,7 +423,8 @@ class SegMentorAgent(Agent):
         if ckpt_path:
             # Load only if changed
             if os.path.abspath(ckpt_path) != (self._loaded_checkpoint_path or ""):
-                self.load_model(ckpt_path)
+                if not self.load_model(ckpt_path):
+                    return self._error_dict(f"Could not load the segmentation checkpoint: {ckpt_path}", errors=["model"])
                 self._loaded_model_key = resolved_key
                 try:
                     self.remember("load_model", payload={"model": resolved_key, "path": ckpt_path}, result="ok")
@@ -428,9 +443,9 @@ class SegMentorAgent(Agent):
                 # dataURL or raw base64
                 data = image_src.split(",", 1)[1] if image_src.strip().startswith("data:image/") else image_src
                 image_bytes = base64.b64decode(data)
-                image_pil = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+                image_pil = open_em_image(io.BytesIO(image_bytes))
             else:
-                image_pil = Image.open(image_src).convert("RGB")
+                image_pil = open_em_image(image_src)
         except Exception:
             return self._error_dict("Failed to open the provided image.", errors=["image"])
 

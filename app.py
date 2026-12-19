@@ -1,9 +1,13 @@
 from flask import Flask, request, render_template, jsonify
 from flask import Response
 from flask import send_from_directory
+import base64
+import io
 import json
 import os
+import re
 import uuid
+from PIL import Image
 import cfg
 from emseek.platform import Platform
 from emseek.protocol import build_stream_final
@@ -56,14 +60,30 @@ def _client_ip() -> str:
         return 'unknown'
 
 
+def _safe_name(name) -> str:
+    """Make a client-supplied id usable as a single file or folder name."""
+    name = re.sub(r'[\\/\x00]' if os.name != 'nt' else r'[\\/:*?"<>|\x00]', '_', str(name))
+    return name if name.strip('. ') else '_'
+
+
+def _is_image_ref(ref) -> bool:
+    """False for a file that is not an image, so that its content is never stored or returned."""
+    if not isinstance(ref, dict) or ref.get('kind') != 'base64':
+        return True
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(ref['data'].split(',', 1)[-1]))):
+            return True
+    except Exception:
+        return False
+
+
 def set_userid(user_id):
     # Treat IP as the default user_id when not provided
     if not user_id:
         user_id = _client_ip()
+    user_id = _safe_name(user_id)
     if user_id not in user_histories:
         user_histories[user_id] = []
-    user_history_folder = os.path.join('./history', user_id)
-    emseek_platform.setup_working_folder(user_history_folder)
 
     return user_id
 
@@ -126,7 +146,7 @@ def _new_session(user_id: str) -> str:
         'messages': []  # [{role: 'user'|'assistant', content: str, images: [ref...]}]
     }
     # persist session file
-    path = os.path.join(_sessions_dir(user_id), f'{sid}.json')
+    path = os.path.join(_sessions_dir(user_id), f'{_safe_name(sid)}.json')
     _write_json(path, sess)
     # update index (prepend)
     idx_path = _sessions_index_path(user_id)
@@ -149,7 +169,7 @@ def _new_session(user_id: str) -> str:
 
 
 def _load_session(user_id: str, sid: str):
-    path = os.path.join(_sessions_dir(user_id), f'{sid}.json')
+    path = os.path.join(_sessions_dir(user_id), f'{_safe_name(sid)}.json')
     return _read_json(path, None)
 
 
@@ -158,7 +178,7 @@ def _save_session(user_id: str, sess: dict):
     if not sid:
         return
     sess['updated_at'] = _now_iso()
-    path = os.path.join(_sessions_dir(user_id), f'{sid}.json')
+    path = os.path.join(_sessions_dir(user_id), f'{_safe_name(sid)}.json')
     _write_json(path, sess)
     # update index title and timestamps
     idx_path = _sessions_index_path(user_id)
@@ -190,6 +210,8 @@ def _summarize_title_with_llm(conversation_text: str) -> str:
         )
         out = maestro.llm_call(messages=[{"role": "system", "content": prompt}], max_tokens=16, temperature=0.2)
         if not isinstance(out, str):
+            return ''
+        if not out.strip() or out.startswith('[ERROR]'):
             return ''
         title = out.strip().splitlines()[0].strip()
         # basic cleanup
@@ -283,6 +305,7 @@ def api_unified():
 
     # Determine session to use
     session_id = data.get('session_id') or active_session_for_user.get(user_id)
+    session_id = _safe_name(session_id) if session_id else None
     if not session_id:
         session_id = _new_session(user_id)
     else:
@@ -335,7 +358,7 @@ def api_unified():
                         if isinstance(img_data, str) and img_data:
                             # Normalize to refs (prefer base64 if provided)
                             from emseek.core.protocol import to_image_refs as _tir
-                            user_images.extend(_tir(img_data))
+                            user_images.extend(r for r in _tir(img_data) if _is_image_ref(r))
         except Exception:
             pass
         if display_text or user_images:
@@ -518,7 +541,7 @@ def api_history_session_delete():
 
         # Delete session file
         try:
-            path = os.path.join(_sessions_dir(user_id), f'{sid}.json')
+            path = os.path.join(_sessions_dir(user_id), f'{_safe_name(sid)}.json')
             if os.path.exists(path):
                 os.remove(path)
         except Exception:
@@ -547,4 +570,4 @@ def api_history_session_delete():
         return jsonify({'ok': False, 'error': f'Unexpected error: {e}'}), 500
 
 if __name__ == "__main__":
-    app.run(host='0.0.0.0', debug=True, port='8000')
+    app.run(host='0.0.0.0', debug=os.getenv('FLASK_DEBUG', '0') == '1', port=8000)

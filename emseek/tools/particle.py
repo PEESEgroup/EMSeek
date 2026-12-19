@@ -4,6 +4,8 @@ import csv
 import random
 import math
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")  # figures are drawn in worker threads
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 
@@ -85,7 +87,7 @@ class MaskToParticleSizeDistributionTool(BaseTool):
 
             # 2. Read the mask image
             mask_image = Image.open(mask_image_path)
-            mask_array = np.array(mask_image)
+            mask_array = np.array(mask_image.convert("L"))
 
             # 3. Connected-component analysis
             from skimage import measure
@@ -213,6 +215,14 @@ class MaskToShapeDescriptorTool(BaseTool):
         )
         super().__init__(name="MaskToShapeDescriptorTool", description=description)
 
+    @staticmethod
+    def _kde(data):
+        """Kernel density estimate, or None for too few or (nearly) identical points."""
+        try:
+            return gaussian_kde(data)
+        except (ValueError, np.linalg.LinAlgError):
+            return None
+
     def execute(self, input_json: dict, **kwargs) -> dict:
         try:
             # 1. Parse input
@@ -232,7 +242,7 @@ class MaskToShapeDescriptorTool(BaseTool):
             # 2. Read mask image
             from skimage import measure
             mask_image = Image.open(mask_image_path)
-            mask_array = np.array(mask_image)
+            mask_array = np.array(mask_image.convert("L"))
             nonzero_mask = (mask_array != 0)
 
             # 3. Connected-component analysis
@@ -305,9 +315,8 @@ class MaskToShapeDescriptorTool(BaseTool):
 
             # 7. 2D KDE on (x_array, y_array)
             #    We'll create a grid and evaluate gaussian_kde
-            if len(x_array) > 1:
-                xy_data = np.vstack([x_array, y_array])
-                kde_2d = gaussian_kde(xy_data)
+            kde_2d = self._kde(np.vstack([x_array, y_array]))
+            if kde_2d is not None:
                 # define grid
                 x_min, x_max = x_array.min(), x_array.max()
                 y_min, y_max = y_array.min(), y_array.max()
@@ -323,7 +332,7 @@ class MaskToShapeDescriptorTool(BaseTool):
                 levels = 10  # number of contour levels
                 ax_main.contourf(X, Y, Z, levels=levels, cmap="autumn", alpha=0.4)
             else:
-                # if there's only 1 data point, no meaningful KDE
+                # too few or identical data points, no meaningful KDE
                 x_min, x_max = min(x_array), max(x_array)
                 y_min, y_max = min(y_array), max(y_array)
                 # just plot a single point or skip
@@ -343,8 +352,8 @@ class MaskToShapeDescriptorTool(BaseTool):
             ax_main.grid(True, linestyle='--', alpha=0.5)
 
             # 9. Top axis: 1D KDE for x
-            if len(x_array) > 1:
-                kde_x = gaussian_kde(x_array)
+            kde_x = self._kde(x_array)
+            if kde_x is not None:
                 x_grid = np.linspace(x_min, x_max, 200)
                 pdf_x = kde_x(x_grid)
                 ax_top.fill_between(x_grid, pdf_x, color="orange", alpha=0.5)
@@ -356,8 +365,8 @@ class MaskToShapeDescriptorTool(BaseTool):
             plt.setp(ax_top.get_xticklabels(), visible=False)
 
             # 10. Right axis: 1D KDE for y (horizontal)
-            if len(y_array) > 1:
-                kde_y = gaussian_kde(y_array)
+            kde_y = self._kde(y_array)
+            if kde_y is not None:
                 y_grid = np.linspace(y_min, y_max, 200)
                 pdf_y = kde_y(y_grid)
                 ax_right.fill_betweenx(y_grid, pdf_y, color="orange", alpha=0.5)

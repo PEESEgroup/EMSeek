@@ -12,7 +12,7 @@
 <a href="LICENSE">
 <img src="https://img.shields.io/badge/License-Apache%202.0-22c55e?style=for-the-badge" alt="License" />
 </a>
-<a href="https://github.com/PEESE/EMSeek/issues">
+<a href="https://github.com/PEESEgroup/EMSeek/issues">
 <img src="https://img.shields.io/badge/Open-Issues-f97316?style=for-the-badge&logo=github" alt="Open Issues" />
 </a>
 </p>
@@ -31,11 +31,13 @@ EMSeek bridges raw electron microscopy (EM) data to actionable materials insight
 ## Demo
 <video src='https://github.com/user-attachments/assets/d13b118a-ea24-41ae-ae28-c93b36374cc3'></video>
 
+If the video does not load, watch it on [YouTube](https://www.youtube.com/watch?v=GWGP8g39lV8).
+
 ## Quick Start
 
 ### 1. Clone & Create an Environment
 ```bash
-git clone https://github.com/PEESE/EMSeek.git
+git clone https://github.com/PEESEgroup/EMSeek.git
 cd EMSeek
 conda create -n emseek python=3.10 -y
 conda activate emseek
@@ -64,7 +66,8 @@ export MLLM_MODEL="gpt-4o-mini"         # vision-capable model for captions
 ```
 
 ### 4. Fetch Models & Reference Data
-- Place segmentation and property checkpoints under `pretrained/` according to `cfg.py:TASK2MODEL`.
+- Segmentation: download [`unified.pth`](https://github.com/PEESEgroup/EMSeek/releases/download/segmentor-v2/unified.pth) to `pretrained/SegMentor/unified.pth`.
+- Place the other checkpoints under `pretrained/` according to `cfg.py:TASK2MODEL`.
 - Add crystal structure libraries to `database/cif_lib/` (CIF files).
 - Drop supporting PDFs into `database/papers_lib/` for offline literature review.
 - Runtime logs and artefacts land in `history/<user>/<session>/` automatically.

@@ -59,7 +59,7 @@ def save_base64_image(data_b64: str, out_dir: str, stem: str = "upload") -> str:
     if "," in data_b64:  # data URL
         data_b64 = data_b64.split(",", 1)[1]
     img_bytes = base64.b64decode(data_b64)
-    out_path = os.path.join(out_dir, f"{stem}_{int(time.time()*1000)}.png")
+    out_path = os.path.join(out_dir, f"{stem}_{time.time_ns()}.png")
     with open(out_path, "wb") as f:
         f.write(img_bytes)
     return out_path

@@ -423,22 +423,14 @@ class ScholarSeekerAgent(Agent):
 
     async def _preload_with_manifest(self, docs) -> int:
         """
-        Manifest-aware preload:
-        - Load manifest (path -> {size, mtime_ns})
-        - Add only new/changed PDFs
-        - Update manifest afterwards
+        Preload all local PDFs into a new Docs object and update the manifest.
+        The Docs object itself is not stored on disk, so unchanged PDFs must be added too.
         Returns number of added PDFs.
         """
         manifest = self._manifest_load()
 
         files = sorted(self.pdf_folder.glob("*.pdf"))
-        to_add: List[Path] = []
-        for p in files:
-            k = str(p)
-            sig = self._file_sig(p)
-            rec = manifest.get(k)
-            if (not rec) or tuple(rec.get("sig", (0, 0))) != sig:
-                to_add.append(p)
+        to_add: List[Path] = list(files)
 
         if not to_add:
             # nothing to add, but keep shared pool's known set in sync
@@ -574,8 +566,11 @@ class ScholarSeekerAgent(Agent):
 
         ans = getattr(session, "formatted_answer", None) or getattr(session, "answer", "") or str(session)
         if return_sources:
-            ctx = getattr(session, "context", []) or []
-            srcs = [str(c) for c in ctx]
+            srcs = []
+            for c in getattr(session, "contexts", None) or []:
+                name = getattr(getattr(c, "text", None), "name", None) or str(c)
+                if name not in srcs:
+                    srcs.append(name)
             return ans or "", srcs
         return ans or "", []
 

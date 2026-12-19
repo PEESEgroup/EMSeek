@@ -1,4 +1,5 @@
 import os
+import time
 import io
 import json
 import math
@@ -84,7 +85,8 @@ def _sliding_window_predict(lr_img, model, tile: int = 512, stride: Optional[int
     pad_w = (math.ceil((W - tile) / stride) * stride + tile - W) if W > tile else (tile - W)
     top = max(0, pad_h // 2); bottom = max(0, pad_h - top)
     left = max(0, pad_w // 2); right = max(0, pad_w - left)
-    lr_pad = F.pad(lr_img.unsqueeze(0), (left, right, top, bottom), mode='reflect').squeeze(0)
+    lr_pad = F.pad(lr_img.unsqueeze(0), (left, right, top, bottom),
+                   mode='reflect' if max(top, bottom) < H and max(left, right) < W else 'replicate').squeeze(0)
     _, Hp, Wp = lr_pad.shape
     prob_acc = torch.zeros((1, Hp, Wp), dtype=torch.float32)
     cnt_acc  = torch.zeros((1, Hp, Wp), dtype=torch.float32)
@@ -117,9 +119,13 @@ def _prepare_model_from_ckpt(ckpt_path: str, device: str,
     with keys prefixed by 'net.'. Here we instantiate SMP's model directly and
     strip the 'net.' prefix (and common wrappers like 'module.').
     """
-    import segmentation_models_pytorch as smp
-
     if not ckpt_path or not os.path.isfile(ckpt_path):
+        return None
+
+    try:
+        import segmentation_models_pytorch as smp
+    except ImportError:
+        print("[CrystalForge] segmentation-models-pytorch is not installed; Otsu thresholding is used instead")
         return None
 
     ck = torch.load(ckpt_path, map_location=device)
@@ -697,8 +703,9 @@ class CrystalForgeAgent(Agent):
         # 3) segmentation + overlay
         lr, mask, overlay = self._infer_mask(image_path)
         work_dir = os.path.join(self.platform.working_folder, 'artifacts')
-        overlay_path = os.path.join(work_dir, 'mask_overlay.png')
-        mask_path = os.path.join(work_dir, 'mask.png')
+        run_id = time.time_ns()
+        overlay_path = os.path.join(work_dir, f'mask_overlay_{run_id}.png')
+        mask_path = os.path.join(work_dir, f'mask_{run_id}.png')
         ensure_dir(work_dir)
         overlay.save(overlay_path)
         try:
@@ -771,8 +778,13 @@ class CrystalForgeAgent(Agent):
         top = sorted(ok_list if ok_list else scored, key=lambda r: r.get('fused_score', -1.0), reverse=True)[:top_k]
 
         # 5) gallery
-        gallery_dir = os.path.join(work_dir, 'crystalforge_topk')
-        gallery_path, tile_paths = self._build_gallery(top, gallery_dir)
+        gallery_dir = os.path.join(work_dir, f'crystalforge_topk_{run_id}')
+        try:
+            gallery_path, tile_paths = self._build_gallery(top, gallery_dir)
+        except Exception as e:
+            # Rendering needs the optional ovito package; keep the ranking without pictures
+            print(f"[CrystalForge] Gallery rendering failed: {e}")
+            gallery_path, tile_paths = "", []
         try:
             if gallery_path:
                 self.remember_file(gallery_path, label='gallery', kind='gallery')

@@ -159,9 +159,9 @@ class ScribeAgent(Agent):
         # file:// URIs
         text = re.sub(r"file://[^\s)]+", "[local-file]", text)
         # Windows paths like C:\\...\\file.png
-        text = re.sub(r"[A-Za-z]:\\\\[^\s\n\r]+", "[local-file]", text)
+        text = re.sub(r"\b[A-Za-z]:\\[^\s]+", "[local-file]", text)
         # Unix-like absolute paths /.../file.png
-        text = re.sub(r"/(?:[^\s\n\r/]+/)+[^\s\n\r]+\.(?:png|jpg|jpeg|gif|bmp|tif|tiff|cif|pdf|txt)", "[local-file]", text, flags=re.IGNORECASE)
+        text = re.sub(r"(?<![\w:/.])/(?:[^\s\n\r/]+/)+[^\s\n\r]+\.(?:png|jpg|jpeg|gif|bmp|tif|tiff|cif|pdf|txt)", "[local-file]", text, flags=re.IGNORECASE)
         # Relative paths ./foo/bar.png or ../
         text = re.sub(r"(?:\./|\.\./)[^\s\n\r]+\.(?:png|jpg|jpeg|gif|bmp|tif|tiff|cif|pdf|txt)", "[local-file]", text, flags=re.IGNORECASE)
         return text
@@ -331,7 +331,7 @@ class ScribeAgent(Agent):
             except Exception:
                 composed = None
 
-        if not composed:
+        if not composed or composed.startswith("[ERROR]"):
             # Fallback: include question and detailed history blocks without truncation
             header = "Final Answer"
             composed = f"{header}:\n{question}\n\nDetails from recent history:\n{history_text}"

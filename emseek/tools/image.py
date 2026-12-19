@@ -4,12 +4,15 @@ import csv
 import random
 import math
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")  # figures are drawn in worker threads
 import matplotlib.pyplot as plt
 import matplotlib.cm as cm
 
 from scipy.stats import norm
 from PIL import Image, ImageDraw, ImageFont
 from .base import BaseTool
+from emseek.utils.vision import open_em_image
 
 try:
     from skimage import measure
@@ -94,7 +97,7 @@ class ImageMergeTool(BaseTool):
                 )
             
             # Open the original image and segmentation mask.
-            original = Image.open(original_image_path).convert("RGBA")
+            original = open_em_image(original_image_path).convert("RGBA")
             mask = Image.open(segmentation_mask_path).convert("RGBA")
             
             # Resize the segmentation mask to match the original image, if necessary.
@@ -201,7 +204,7 @@ class ImageBrightnessHistogramTool(BaseTool):
                 raise ValueError("Missing required fields: 'input_image_path' or 'output_histogram_path'.")
             
             # Open and convert the input image to grayscale.
-            image = Image.open(input_image_path)
+            image = open_em_image(input_image_path)
             image_gray = image.convert("L")
             
             # Convert image to numpy array and compute the histogram.
@@ -313,7 +316,7 @@ class AutoScaleAtomicSizeCountTool(BaseTool):
 
             # Load the mask image and convert to a NumPy array
             mask_image = Image.open(mask_image_path)
-            mask_array = np.array(mask_image)
+            mask_array = np.array(mask_image.convert("L"))
 
             # Create a boolean mask for non-zero pixels (ignoring background)
             nonzero_mask = (mask_array != 0)
@@ -454,7 +457,7 @@ class PointToDefectSegmentationTool(BaseTool):
                 raise ValueError("Missing required fields: input_image_path, points_file_path, or output_image_path.")
             
             # Open the input image.
-            image = Image.open(input_image_path).convert("RGB")
+            image = open_em_image(input_image_path)
             draw = ImageDraw.Draw(image)
             
             # Define a mapping from category to color.
@@ -598,7 +601,7 @@ class PointToAtomSegmentationTool(BaseTool):
                 raise ValueError("Missing required fields: input_image_path, points_csv_path, or output_image_path.")
             
             # Open the input image and prepare to draw
-            image = Image.open(input_image_path).convert("RGB")
+            image = open_em_image(input_image_path)
             draw = ImageDraw.Draw(image)
             
             # Read the CSV file and process each row
@@ -656,7 +659,9 @@ class MaskToNearestNeighborTool(BaseTool):
             mask_image_path = input_json.get("mask_image_path")
             points_csv_path = input_json.get("points_csv_path")
             output_chart_path = input_json.get("output_chart_path")
-            pixel_size_nm = float(input_json.get("pixel_size_nm", 1.0))
+            pixel_size_nm = float(input_json.get("pixel_size_nm", 0.0))
+            unit = "nm" if pixel_size_nm > 0 else "pix"
+            scale = pixel_size_nm if pixel_size_nm > 0 else 1.0
             chart_title = input_json.get("title", "Rayleigh distribution of NNDs")
             reference_line_nm = float(input_json.get("reference_line_nm", 1.0))
             rayleigh_sigma_nm = float(input_json.get("rayleigh_sigma_nm", 0.5))
@@ -675,7 +680,7 @@ class MaskToNearestNeighborTool(BaseTool):
                     raise ImportError("scikit-image is required for connected-component analysis but not installed.")
 
                 mask_image = Image.open(mask_image_path)
-                mask_array = np.array(mask_image)
+                mask_array = np.array(mask_image.convert("L"))
 
                 from skimage import measure
                 nonzero_mask = (mask_array != 0)
@@ -734,9 +739,9 @@ class MaskToNearestNeighborTool(BaseTool):
             random_coords_np = np.array(random_coords)
             nnd_random = self._compute_nnd(random_coords_np)
 
-            # Convert distances to nm
-            nnd_measured_nm = nnd_measured * pixel_size_nm
-            nnd_random_nm = nnd_random * pixel_size_nm
+            # Convert distances to nm (pixels if the pixel size is unknown)
+            nnd_measured_nm = nnd_measured * scale
+            nnd_random_nm = nnd_random * scale
 
             # Averages
             avg_measured = np.mean(nnd_measured_nm)
@@ -766,7 +771,8 @@ class MaskToNearestNeighborTool(BaseTool):
                 pdf_vals_scaled = pdf_vals * pdf_scale
                 y_upper = y_offset + pdf_vals_scaled
                 # Fill
-                ax.fill_between(x_vals, y_offset, y_upper, color='skyblue', alpha=0.5, label='Rayleigh' if i==0 else "")
+                if unit == "nm":
+                    ax.fill_between(x_vals, y_offset, y_upper, color='skyblue', alpha=0.5, label='Rayleigh' if i==0 else "")
 
                 # Plot measured (open circle)
                 ax.scatter(nnd_measured_nm[idx], y_offset, facecolors='white', edgecolors='black', s=50,
@@ -777,13 +783,14 @@ class MaskToNearestNeighborTool(BaseTool):
                            label='r_random' if i==0 else "")
 
             # Pink reference line
-            ax.axvline(reference_line_nm, color='magenta', linestyle='--', label='Approx. bond dist.')
+            if unit == "nm":
+                ax.axvline(reference_line_nm, color='magenta', linestyle='--', label='Approx. bond dist.')
 
             # Average lines: black for measured, gray for random
             ax.axvline(avg_measured, color='black', linestyle='--', label='avg. r_measured')
             ax.axvline(avg_random, color='gray', linestyle='--', label='avg. r_random')
 
-            ax.set_xlabel("NND (nm)")
+            ax.set_xlabel(f"NND ({unit})")
             ax.set_ylabel("Image (-)")
             ax.set_title(chart_title)
 
@@ -799,6 +806,7 @@ class MaskToNearestNeighborTool(BaseTool):
                 "status": "success",
                 "nnd_values_measured": nnd_measured_nm.tolist(),
                 "nnd_values_random": nnd_random_nm.tolist(),
+                "unit": unit,
                 "output_chart_path": output_chart_path,
                 "message": "Rayleigh NND figure generated and saved successfully."
             }
@@ -946,7 +954,7 @@ class MaskOrPointsToAtomDensityTool(BaseTool):
 
                 # Open the mask
                 mask_image = Image.open(mask_image_path)
-                mask_array = np.array(mask_image)
+                mask_array = np.array(mask_image.convert("L"))
 
                 if width_pix <= 0 or height_pix <= 0:
                     # fallback to mask image size
